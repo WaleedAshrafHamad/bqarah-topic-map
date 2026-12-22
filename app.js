@@ -54,6 +54,44 @@
   const editorBackdrop = el('editorBackdrop');
   const originalData = clone(source);
 
+  const MOBILE = window.matchMedia('(max-width: 760px), (pointer: coarse) and (max-height: 500px)');
+  const mobileTree = document.createElement('div');
+  mobileTree.className = 'mtree';
+  graphViewport.before(mobileTree);
+
+  // عرض الهاتف: شجرة HTML عمودية بدل شبكة SVG
+  function mobileItem(node, level, branch) {
+    const p = PALETTE[branch];
+    const item = htmlEl('div', `mnode m${level}${selectedId===node.id?' selected':''}${query&&nodeMatches(node)?' match':''}`);
+    item.style.cssText = `--node-color:${p.edge};--node-soft:${p.soft};--node-pale:${p.pale}`;
+    const card = htmlEl('div','mcard');
+    const main = htmlEl('button','mmain'); main.type='button';
+    const title = htmlEl('span','mtitle'); appendHighlightedTitle(title,node.title);
+    const info = [node.range && `الآيات: ${node.range}`, Number.isFinite(node.count) && verseLabel(node.count), node.warning && 'تنبيه للمراجعة'].filter(Boolean);
+    const meta = htmlEl('span','mmeta'); info.forEach(t=>meta.append(htmlEl('span','',t)));
+    main.append(htmlEl('span','node-number',node.number || '—'), title, meta);
+    main.addEventListener('click',()=>selectNode(node.id));
+    const actions = htmlEl('div','mactions');
+    const verses = htmlEl('button','mbtn','الآيات'); verses.type='button';
+    verses.addEventListener('click',()=>showVerses(node));
+    actions.append(verses);
+    const kids = (node.children||[]).filter(ch => !query || subtreeMatches(ch));
+    const open = expanded.has(node.id);
+    if (kids.length) {
+      const t = htmlEl('button','mbtn mtoggle',`${open?'إخفاء':'إظهار'} الفروع (${kids.length}) ${open?'▴':'▾'}`);
+      t.type='button'; t.setAttribute('aria-expanded',open);
+      t.addEventListener('click',()=>toggleNode(node.id));
+      actions.append(t);
+    }
+    card.append(main,actions); item.append(card);
+    if (open && kids.length) {
+      const box = htmlEl('div','mkids');
+      kids.forEach(ch=>box.append(mobileItem(ch, level+1, level ? branch : data.root.children.indexOf(ch)%PALETTE.length)));
+      item.append(box);
+    }
+    return item;
+  }
+
   function clone(v) { return JSON.parse(JSON.stringify(v)); }
   function cleanTitle(value, root=false) {
     let t = String(value || '').trim();
@@ -408,13 +446,19 @@
   }
   function render() {
     indexTree();
+    let visible;
+    if (MOBILE.matches) {
+      mobileTree.replaceChildren(mobileItem(data.root,0,0));
+      visible = mobileTree.querySelectorAll('.mnode').length;
+    } else {
     const {root} = layoutTree();
     edgeLayer.replaceChildren(); nodeLayer.replaceChildren();
     addEdges();
     renderNode(root);
     setGraphSize();
     el('zoomValue').textContent = `${Math.round(zoom*100)}%`;
-    const visible = positions.size;
+      visible = positions.size;
+    }
     el('nodeCount').textContent = ` ${visible} عقدة ظاهرة من ${nodeMap.size}`;
     const matches = query ? allNodes().filter(nodeMatches).length : 0;
     el('emptySearch').hidden = !query || matches>0;
@@ -682,7 +726,7 @@
     const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json;charset=utf-8'});
     const url=URL.createObjectURL(blob);
     const a=document.createElement('a'); a.href=url; a.download='خريطة-سورة-البقرة-بيانات.json';
-    document.body.append(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+    document.body.append(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
   function importData(file) {
     const reader=new FileReader();
@@ -738,7 +782,11 @@
   el('resetData').addEventListener('click',resetData);
   window.addEventListener('keydown',ev=>{if(ev.key==='Escape'){closeEditor();el('verseBackdrop').hidden=true;}});
   let resizeRaf=0;
+  let lastWidth=window.innerWidth;
   window.addEventListener('resize',()=>{
+    // شريط العنوان ولوحة المفاتيح في الهاتف يغيّران الارتفاع فقط
+    if (MOBILE.matches && window.innerWidth===lastWidth) return;
+    lastWidth=window.innerWidth;
     cancelAnimationFrame(resizeRaf);
     resizeRaf=requestAnimationFrame(()=>{ render(); fitWidth(); });
   });
