@@ -7,7 +7,7 @@
   <meta name="description" content="خريطة شبكية تفاعلية للتجميع الموضوعي لآيات سورة البقرة">
   <title>الخريطة الموضوعية لسورة البقرة</title>
   <link rel="preconnect" href="https://quran.com.ly" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=5">
+  <link rel="stylesheet" href="styles.css?v=8">
 </head>
 <body>
   <header class="hero">
@@ -37,6 +37,7 @@
       </div>
       <div class="toolbar-group edit-tools">
         <button id="addMain" class="button primary" type="button">＋ عنوان رئيسي</button>
+	<button id="toggleRelations" class="button" type="button" aria-pressed="true">إخفاء الأسهم الأفقية</button>
         <button id="exportData" class="button" type="button">تصدير التعديلات</button>
         <button id="importData" class="button" type="button">استيراد</button>
         <button id="resetData" class="button quiet" type="button">استعادة الأصل</button>
@@ -85,6 +86,7 @@
       <div class="inspector-actions">
         <button id="editNode" class="button primary" type="button">تعديل العقدة</button>
         <button id="addChild" class="button" type="button">＋ إضافة عقدة متفرعة</button>
+        <button id="addRelation" class="button primary" type="button">＋ إضافة سهم علاقة أفقية</button>
         <button id="moveRight" class="button move-button" type="button" hidden title="نقل خطوة إلى اليمين؛ إلى ترتيب سابق">السابق →</button>
         <button id="moveLeft" class="button move-button" type="button" hidden title="نقل خطوة إلى اليسار؛ إلى ترتيب لاحق">← التالي</button>
         <button id="deleteNode" class="button danger" type="button" hidden>حذف العقدة وفروعها</button>
@@ -149,7 +151,42 @@
     </section>
   </div>
 
-  <script src="data.js?v=4"></script>
-  <script src="app.js?v=5"></script>
+  <div id="relationBanner" class="relation-banner" role="status" hidden>
+    <span id="relationBannerText"></span>
+    <button id="cancelRelationMode" class="button" type="button">إلغاء</button>
+  </div>
+
+  <div id="relationBackdrop" class="modal-backdrop" hidden>
+    <section class="inspector relation-modal" role="dialog" aria-modal="true" aria-labelledby="relationHeading">
+      <div class="inspector-heading">
+        <div class="inspector-kicker">علاقة أفقية بين عنوانين</div>
+        <button id="closeRelation" class="close-button" type="button" aria-label="إغلاق">×</button>
+      </div>
+      <h2 id="relationHeading">وصف العلاقة</h2>
+      <div class="inspector-meta">
+        <div><span>من</span><strong id="relationFrom"></strong></div>
+        <div><span>إلى</span><strong id="relationTo"></strong></div>
+      </div>
+      <p id="relationText" class="relation-text"></p>
+      <div id="relationEdit">
+        <textarea id="relationInput" rows="6" maxlength="500" placeholder="اكتب طبيعة العلاقة…" aria-label="وصف العلاقة"></textarea>
+        <div id="relationHint" class="form-note"></div>
+      </div>
+      <div id="relationViewActions" class="inspector-actions">
+        <button id="editRelation" class="button primary" type="button">تعديل النص</button>
+        <button id="reverseRelation" class="button" type="button">عكس اتجاه السهم</button>
+        <button id="flipRelation" class="button" type="button">قلب الانحناء</button>
+        <button id="rewireRelation" class="button" type="button">تغيير العقدتين</button>
+        <button id="deleteRelation" class="button danger" type="button">حذف العلاقة</button>
+      </div>
+      <div id="relationEditActions" class="inspector-actions">
+        <button id="saveRelation" class="button primary" type="button">حفظ</button>
+        <button id="cancelRelation" class="button" type="button">إلغاء</button>
+      </div>
+    </section>
+  </div>
+
+  <script src="data.js?v=7"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>
