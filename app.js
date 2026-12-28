@@ -24,6 +24,7 @@
   const MAIN_ROW_GAP = 62;
   const CARD_ROW_GAP = 16;
   let data = clone(source);
+  if (!Array.isArray(data.relations)) data.relations = [];
   let nodeMap = new Map();
   let parentMap = new Map();
   let levelMap = new Map();
@@ -43,6 +44,12 @@
   let verseStore = null;
   let verseLoadPromise = null;
   let activeVerseNode = null;
+  let relationMode = false;
+  let relationSourceId = null;
+  let showRelations = true;
+  let rewiring = null;
+  let modalRelation = null;
+  let deleteArmed = false;
 
   const el = id => document.getElementById(id);
   const graphSvg = el('graphSvg');
@@ -53,6 +60,7 @@
   const inspector = el('inspector');
   const editorBackdrop = el('editorBackdrop');
   const originalData = clone(source);
+  if (!Array.isArray(originalData.relations)) originalData.relations = [];
 
   // نصوص العقد في طبقة HTML فوق الـSVG، لا داخل foreignObject:
   // محرك Safari (متصفحات الآيفون والآيباد) يكدّس محتواه في زاوية الخريطة.
@@ -104,7 +112,10 @@
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (parsed && parsed.root && Array.isArray(parsed.root.children)) data = parsed;
+        if (parsed && parsed.root && Array.isArray(parsed.root.children)) {
+          data = parsed;
+          if (!Array.isArray(data.relations)) data.relations = [];
+        }
       }
     } catch (e) { /* التخزين قد لا يكون متاحاً عند فتح الملف محلياً في بعض المتصفحات */ }
     indexTree();
@@ -306,6 +317,98 @@
       pos.children.forEach(child=>addCurvedConnection(pos,child,color));
     }
   }
+  function relationBoundaryPoint(pos, towardX, towardY) {
+    const cx = pos.x + pos.width / 2;
+    const cy = pos.y + pos.height / 2;
+    const dx = towardX - cx;
+    const dy = towardY - cy;
+    const t = Math.min(
+      dx ? (pos.width / 2) / Math.abs(dx) : Infinity,
+      dy ? (pos.height / 2) / Math.abs(dy) : Infinity);
+    return { x: cx + dx * t, y: cy + dy * t };
+  }
+
+  // يعيد نقاط منحنى بيزييه: البداية، نقطتا التحكم، النهاية
+  function relationCurve(from, to, sign, slot, flipped) {
+    const fx = from.x + from.width / 2, fy = from.y + from.height / 2;
+    const tx = to.x + to.width / 2, ty = to.y + to.height / 2;
+    const dx = tx - fx, dy = ty - fy;
+    const gapX = Math.abs(dx) - (from.width + to.width) / 2;
+    const gapY = Math.abs(dy) - (from.height + to.height) / 2;
+
+    // عقدتان متقاربتان: يلتف السهم ويدخل العقدة من جهة لا تواجه عقدة البداية
+    if (Math.hypot(Math.max(0, gapX), Math.max(0, gapY)) < 90) {
+      const bulge = 90 + slot * 34;
+      if (gapX < 0) { // إحداهما فوق الأخرى: التفاف جانبي نحو وسط الخريطة
+        const side = ((fx + tx) / 2 > graphWidth / 2 ? -1 : 1) * (flipped ? -1 : 1);
+        const a = { x: fx + side * from.width / 2, y: fy };
+        const b = { x: tx + side * to.width / 2, y: ty };
+        const x = (side > 0 ? Math.max(a.x, b.x) : Math.min(a.x, b.x)) + side * bulge;
+        return [a, { x, y: a.y }, { x, y: b.y }, b];
+      }
+      // متجاورتان: التفاف من الأعلى (أو من الأسفل)
+      const below = (Math.min(from.y, to.y) < bulge) !== flipped;
+      const a = { x: fx, y: below ? from.y + from.height : from.y };
+      const b = { x: tx, y: below ? to.y + to.height : to.y };
+      const y = below ? Math.max(a.y, b.y) + bulge : Math.min(a.y, b.y) - bulge;
+      return [a, { x: a.x, y }, { x: b.x, y }, b];
+    }
+
+    const a = relationBoundaryPoint(from, tx, ty);
+    const b = relationBoundaryPoint(to, fx, fy);
+    const distance = Math.hypot(dx, dy);
+    const bend = Math.min(150, Math.max(48, distance * 0.18)) * sign * (flipped ? -1 : 1);
+    const nx = -dy / distance * bend, ny = dx / distance * bend;
+    return [a,
+      { x: a.x + dx * 0.28 + nx, y: a.y + dy * 0.28 + ny },
+      { x: b.x - dx * 0.28 + nx, y: b.y - dy * 0.28 + ny },
+      b];
+  }
+
+  function addRelationEdges() {
+    if (!showRelations || !data.relations.length) return;
+    // طبقة فوق العقد حتى لا تختفي الأسهم خلف البطاقات
+    const overlay = svgEl('svg', { class: 'relation-overlay', width: graphWidth, height: graphHeight });
+    const defs = svgEl('defs');
+    const marker = svgEl('marker', {
+      id: 'relation-arrowhead', viewBox: '0 0 10 10', markerWidth: 15, markerHeight: 15,
+      refX: 10, refY: 5, orient: 'auto', markerUnits: 'userSpaceOnUse'
+    });
+    marker.append(svgEl('path', { d: 'M0,0 L10,5 L0,10 z', fill: '#526b83' }));
+    defs.append(marker);
+    overlay.append(defs);
+    cardLayer.append(overlay);
+
+    const pairs = new Map();
+    data.relations.forEach((relation, index) => {
+      const from = positions.get(relation.sourceId);
+      const to = positions.get(relation.targetId);
+      // لا نرسم الرابط إذا كانت إحدى العقدتين مخفية بسبب إغلاق فرع أو البحث.
+      if (!from || !to) return;
+      const key = [relation.sourceId, relation.targetId].sort().join('|');
+      const slot = pairs.get(key) || 0;
+      pairs.set(key, slot + 1);
+
+      const [a, c1, c2, b] = relationCurve(from, to, index % 2 ? -1 : 1, slot, Boolean(relation.flipped));
+      const d = `M ${a.x} ${a.y} C ${c1.x} ${c1.y}, ${c2.x} ${c2.y}, ${b.x} ${b.y}`;
+      overlay.append(
+        svgEl('path', { d, class: 'relation-halo' }),
+        svgEl('path', { d, class: 'relation-edge', 'marker-end': 'url(#relation-arrowhead)' }));
+
+      const full = String(relation.label || '');
+      const caption = htmlEl('button', 'relation-caption', full.length > 76 ? `${full.slice(0, 76)}…` : full || 'علاقة');
+      caption.type = 'button';
+      caption.setAttribute('aria-label', `عرض وصف العلاقة: ${full}`);
+      caption.style.left = `${(a.x + 3 * c1.x + 3 * c2.x + b.x) / 8}px`;
+      caption.style.top = `${(a.y + 3 * c1.y + 3 * c2.y + b.y) / 8}px`;
+      caption.addEventListener('click', ev => {
+        ev.stopPropagation();
+        if (!relationMode) openRelationModal(relation);
+      });
+      cardLayer.append(caption);
+    });
+  }
+
   function appendHighlightedTitle(target, titleText) {
     const text = String(titleText || '');
     const markerPatterns = [
@@ -335,7 +438,7 @@
     const palette=PALETTE[branchIndex] || PALETTE[0];
     const group = svgEl('g', {
       transform:`translate(${x},${y})`,
-      class:`graph-node level-${level}${selectedId===node.id?' selected':''}${query&&nodeMatches(node)?' search-match':''}`,
+      class:`graph-node level-${level}${selectedId===node.id?' selected':''}${relationSourceId===node.id?' relation-source':''}${query&&nodeMatches(node)?' search-match':''}`,
       'data-id':node.id,
       tabindex:'0', role:'button',
       'aria-label':`${node.number}: ${node.title}`,
@@ -387,10 +490,15 @@
     if (node.warning) meta.append(htmlEl('span','node-warning-mark','تنبيه للمراجعة'));
     card.append(top,title,meta);
     holder.append(card);
-    holder.addEventListener('click',()=>selectNode(node.id));
+    holder.addEventListener('click', () => handleNodeClick(node.id));
     cardLayer.append(holder);
-    group.addEventListener('click',()=>selectNode(node.id));
-    group.addEventListener('keydown',ev=>{ if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();selectNode(node.id);} });
+    group.addEventListener('click', () => handleNodeClick(node.id));
+    group.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        handleNodeClick(node.id);
+      }
+    });
     nodeLayer.append(group);
     (pos.children||[]).forEach(renderNode);
   }
@@ -421,6 +529,7 @@
     edgeLayer.replaceChildren(); nodeLayer.replaceChildren(); cardLayer.replaceChildren();
     addEdges();
     renderNode(root);
+    addRelationEdges();
     setGraphSize();
     el('zoomValue').textContent = `${Math.round(zoom*100)}%`;
     const visible = positions.size;
@@ -456,6 +565,119 @@
     showInspector(id);
     render();
   }
+  function updateRelationButtons(message) {
+    const toggle = el('toggleRelations');
+    toggle.textContent = showRelations ? 'إخفاء الأسهم الأفقية' : 'إظهار الأسهم الأفقية';
+    toggle.setAttribute('aria-pressed', String(showRelations));
+    el('relationBanner').hidden = !relationMode;
+    if (!relationMode) return;
+    const source = findNode(relationSourceId);
+    el('relationBannerText').textContent = message || (source
+      ? `السهم يبدأ من ${source.number}. اختر الآن عقدة النهاية.`
+      : 'اختر عقدة البداية الجديدة.');
+  }
+
+  function startRelation(sourceId, relation = null) {
+    relationMode = true;
+    relationSourceId = selectedId = sourceId;
+    rewiring = relation;
+    inspector.hidden = true;
+    updateRelationButtons();
+    render();
+    graphViewport.scrollIntoView({ block: 'nearest' });
+  }
+
+  function endRelationMode() {
+    relationMode = false;
+    relationSourceId = selectedId = rewiring = null;
+    updateRelationButtons();
+    render();
+  }
+
+  function handleNodeClick(id) {
+    if (!relationMode) { selectNode(id); return; }
+    if (!findNode(relationSourceId)) {
+      relationSourceId = selectedId = id;
+      updateRelationButtons();
+      render();
+      return;
+    }
+    if (id === relationSourceId) {
+      updateRelationButtons('اختر عقدة مختلفة عن عقدة البداية.');
+      return;
+    }
+    const sourceId = relationSourceId;
+    const edited = rewiring;
+    showRelations = true;
+    endRelationMode();
+    if (edited) {
+      Object.assign(edited, { sourceId, targetId: id });
+      saveData();
+      render();
+      openRelationModal(edited);
+    } else {
+      openRelationModal({ sourceId, targetId: id, label: '' }, true);
+    }
+  }
+
+  function setRelationEditing(editing) {
+    el('relationText').hidden = el('relationViewActions').hidden = editing;
+    el('relationEdit').hidden = el('relationEditActions').hidden = !editing;
+    if (editing) setTimeout(() => el('relationInput').focus(), 0);
+  }
+
+  function openRelationModal(relation, editing = false) {
+    modalRelation = relation;
+    const name = id => { const n = findNode(id); return n ? `${n.number} — ${n.title}` : '—'; };
+    el('relationFrom').textContent = name(relation.sourceId);
+    el('relationTo').textContent = name(relation.targetId);
+    el('relationText').textContent = relation.label;
+    el('relationInput').value = relation.label;
+    el('relationHint').textContent = 'حتى 500 حرف.';
+    deleteArmed = false;
+    el('deleteRelation').textContent = 'حذف العلاقة';
+    setRelationEditing(editing);
+    el('relationBackdrop').hidden = false;
+  }
+
+  function closeRelationModal() {
+    el('relationBackdrop').hidden = true;
+    modalRelation = null;
+  }
+
+  function changeRelation(change) {
+    const relation = modalRelation;
+    if (!relation) return;
+    change(relation);
+    saveData();
+    render();
+    openRelationModal(relation);
+  }
+
+  function saveRelationText() {
+    const label = el('relationInput').value.trim();
+    if (!label) { el('relationHint').textContent = 'اكتب وصفاً للعلاقة قبل الحفظ.'; return; }
+    changeRelation(relation => {
+      relation.label = label;
+      if (!relation.id) {
+        relation.id = `relation-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        data.relations.push(relation);
+      }
+    });
+  }
+
+  function deleteRelation() {
+    if (!deleteArmed) {
+      deleteArmed = true;
+      el('deleteRelation').textContent = 'اضغط مرة أخرى لتأكيد الحذف';
+      return;
+    }
+    data.relations = data.relations.filter(r => r !== modalRelation);
+    closeRelationModal();
+    saveData();
+    render();
+  }
+
   function updateMoveButtons(id) {
     const parentId = parentMap.get(id);
     const parent = parentId ? findNode(parentId) : null;
@@ -577,6 +799,10 @@
     const removedCount=1+descendants(node).length;
     const label=removedCount===1?'العقدة المحددة':`العقدة المحددة وفروعها التابعة (${removedCount} عقد)`;
     if (!confirm(`هل تريد حذف ${label}؟ لا يمكن التراجع عن هذا الإجراء إلا باستيراد نسخة احتياطية.`)) return;
+    const removedIds = new Set([selectedId, ...descendants(node).map(child => child.id)]);
+    data.relations = (data.relations || []).filter(relation =>
+      !removedIds.has(relation.sourceId) && !removedIds.has(relation.targetId)
+    );
     parent.children=(parent.children||[]).filter(child=>child.id!==selectedId);
     renumberChildren(parent);
     descendants(node).forEach(child=>expanded.delete(child.id));
@@ -711,6 +937,7 @@
         const parsed=JSON.parse(String(reader.result));
         const candidate=parsed.root?parsed:{title:source.title,root:parsed};
         if (!candidate.root || !Array.isArray(candidate.root.children)) throw new Error('invalid');
+        if (!Array.isArray(candidate.relations)) candidate.relations = [];
         data=candidate; selectedId=null; expanded=new Set(['root']); indexTree(); saveData(); render(); inspector.hidden=true;
         el('saveStatus').textContent='تم استيراد البيانات وحفظها';
       } catch(e) { alert('تعذّر استيراد الملف. تأكد من اختيار ملف JSON صادر من هذه الخريطة.'); }
@@ -719,7 +946,9 @@
   }
   function resetData() {
     if (!confirm('سيؤدي ذلك إلى حذف التعديلات المحفوظة في هذا المتصفح واستعادة العناوين الأصلية. هل تتابع؟')) return;
-    data=clone(originalData); selectedId=null; expanded=new Set(['root']);
+    data=clone(originalData);
+    if (!Array.isArray(data.relations)) data.relations = [];
+    selectedId=null; expanded=new Set(['root']);
     try { localStorage.removeItem(STORAGE_KEY); } catch(e) {}
     indexTree(); render(); inspector.hidden=true;
     el('saveStatus').textContent='تمت استعادة النسخة الأصلية';
@@ -739,6 +968,28 @@
   el('zoomOut').addEventListener('click',()=>setZoom(zoom-.1));
   el('fitWidth').addEventListener('click',fitWidth);
   el('addMain').addEventListener('click',()=>openEditor('add',null,'root'));
+  el('addRelation').addEventListener('click', () => { if (selectedId) startRelation(selectedId); });
+  el('cancelRelationMode').addEventListener('click', endRelationMode);
+  el('toggleRelations').addEventListener('click', () => {
+    showRelations = !showRelations;
+    updateRelationButtons();
+    render();
+  });
+  el('closeRelation').addEventListener('click', closeRelationModal);
+  el('relationBackdrop').addEventListener('click', ev => { if (ev.target === el('relationBackdrop') && el('relationEdit').hidden) closeRelationModal(); });
+  el('editRelation').addEventListener('click', () => setRelationEditing(true));
+  el('saveRelation').addEventListener('click', saveRelationText);
+  el('cancelRelation').addEventListener('click', () => {
+    if (modalRelation && modalRelation.id) openRelationModal(modalRelation); else closeRelationModal();
+  });
+  el('reverseRelation').addEventListener('click', () => changeRelation(r => { [r.sourceId, r.targetId] = [r.targetId, r.sourceId]; }));
+  el('flipRelation').addEventListener('click', () => changeRelation(r => { r.flipped = !r.flipped; }));
+  el('rewireRelation').addEventListener('click', () => {
+    const relation = modalRelation;
+    closeRelationModal();
+    startRelation(null, relation);
+  });
+  el('deleteRelation').addEventListener('click', deleteRelation);
   el('editNode').addEventListener('click',()=>{if(selectedId)openEditor('edit',selectedId);});
   el('addChild').addEventListener('click',()=>{if(selectedId && (levelMap.get(selectedId)||0)<3)openEditor('add',null,selectedId);});
   el('deleteNode').addEventListener('click',deleteSelectedNode);
@@ -756,7 +1007,7 @@
   el('importData').addEventListener('click',()=>el('importFile').click());
   el('importFile').addEventListener('change',ev=>{if(ev.target.files[0])importData(ev.target.files[0]);ev.target.value='';});
   el('resetData').addEventListener('click',resetData);
-  window.addEventListener('keydown',ev=>{if(ev.key==='Escape'){closeEditor();el('verseBackdrop').hidden=true;}});
+  window.addEventListener('keydown',ev=>{if(ev.key==='Escape'){closeRelationModal();if(relationMode)endRelationMode();closeEditor();el('verseBackdrop').hidden=true;}});
   // إصبعان للتكبير والتصغير؛ إصبع واحد يحرّك الخريطة
   let pinch=null;
   const touchInfo=ev=>{
@@ -783,6 +1034,7 @@
     resizeRaf=requestAnimationFrame(()=>{ render(); fitWidth(); });
   });
 
+  updateRelationButtons();
   loadSaved();
   expanded=new Set(['root']);
   render();
